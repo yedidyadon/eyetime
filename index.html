@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Close Your Eyes to Listen</title>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/addons/p5.sound.min.js"></script>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+
+    <style>
+        @import url('https://fonts.cdnfonts.com/css/futura-pt');
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #ffffff;
+            overflow: hidden;
+            font-family: 'Futura PT', 'Futura', sans-serif;
+            -webkit-tap-highlight-color: transparent;
+        }
+        canvas { display: block; }
+        /* הסתרת וידאו המקור של המצלמה כדי להשאיר מסך נקי */
+        #webcam { display: none; }
+    </style>
+</head>
+<body>
+
+<video id="webcam" autoplay playsinline></video>
+
+<script>
+let appState = "START"; // START, PLAYING
+let song;
+let amplitude;
+let faceMesh;
+let camera;
+
+// הגדרות עיצוב (עובי 8, צבע סגול)
+let strokeW = 8;
+let purpleColor;
+
+// לוגיקת עיניים והפעלה
+let eyesClosedRealtime = false; 
+let eyeVisualProgress = 0; // לאנימציה חלקה של העין
+let volHistory = new Array(120).fill(0);
+
+function preload() {
+    soundFormats('mp3');
+    song = loadSound('song.mp3', 
+        () => console.log("Audio Loaded"), 
+        () => console.log("Using backup audio solution")
+    );
+}
+
+function setup() {
+    createCanvas(windowWidth, windowHeight);
+    amplitude = new p5.Amplitude(0.85);
+    purpleColor = color(102, 51, 153); // סגול עמוק ויוקרתי (Rebecca Purple)
+    
+    // אתחול מערכת זיהוי הפנים של MediaPipe
+    initMediaPipe();
+}
+
+function draw() {
+    background(255); // רקע לבן נקי
+
+    if (appState === "START") {
+        drawStartScreen();
+    } else if (appState === "PLAYING") {
+        handleMusicLogic();
+        drawPlayerScreen();
+    }
+}
+
+// === 1. מסך פתיחה ===
+function drawStartScreen() {
+    textAlign(CENTER, CENTER);
+    noStroke();
+    fill(purpleColor);
+    textSize(16);
+    text("CLOSE YOUR EYES TO EXPERIENCE TIME", width / 2, height / 3);
+
+    // אייקון עין מרכזי פועם בעדינות שמזמין ללחוץ
+    noFill();
+    stroke(purpleColor);
+    strokeWeight(strokeW);
+    let pulse = sin(frameCount * 0.05) * 5;
+    arc(width / 2, height / 2, 90 + pulse, 50, 0, PI, OPEN);
+    arc(width / 2, height / 2, 90 + pulse, 50, PI, TWO_PI, OPEN);
+    fill(purpleColor);
+    ellipse(width / 2, height / 2, 25, 25);
+}
+
+// === 2. ניהול המוזיקה לפי מצב העיניים ===
+function handleMusicLogic() {
+    if (!song || !song.isLoaded()) return;
+
+    if (eyesClosedRealtime) {
+        // אם העיניים עצומות - תנגן!
+        if (!song.isPlaying()) {
+            song.play();
+        }
+    } else {
+        // אם העיניים נפקחו - תעצור מיד!
+        if (song.isPlaying()) {
+            song.pause();
+        }
+    }
+}
+
+// === 3. מסך הנגן הראשי והאינטראקציה ===
+function drawPlayerScreen() {
+    let timelineY = height / 2;
+    let centerX = width / 2;
+    let centerY = height / 4 + 20;
+
+    // --- א. קו טיימליין מרכזי סגול (עובי 8) ---
+    stroke(purpleColor);
+    strokeWeight(strokeW);
+    line(0, timelineY, width, timelineY);
+
+    // נקודת התקדמות הזמן על הטיימליין
+    let durationSec = song && song.isLoaded() ? song.duration() : 180;
+    let currentSec = song && song.isPlaying() ? song.currentTime() : 0;
+    let progressX = map(currentSec, 0, durationSec, 0, width);
+    fill(purpleColor);
+    noStroke();
+    ellipse(progressX, timelineY, 18, 18);
+
+    // --- ב. גרף דציבלים סגול (מוניטור) ---
+    drawLinearMonitor(timelineY);
+
+    // --- ג. אנימציית העין המרכזית (משתנה חלקה לפי מצב העיניים של המשתמש) ---
+    // המשתנה מתקרב ל-1 כשהעין עצומה ול-0 כשהיא פתוחה
+    eyeVisualProgress = lerp(eyeVisualProgress, eyesClosedRealtime ? 1 : 0, 0.2);
+
+    stroke(purpleColor);
+    strokeWeight(strokeW);
+    noFill();
+
+    push();
+    translate(centerX, centerY);
+    
+    // חישוב גובה העין באנימציה לפי רמת הסגירה
+    let currentEyeHeight = map(eyeVisualProgress, 0, 1, 50, 0);
+
+    if (eyeVisualProgress < 0.9) {
+        // עין פתוחה או בתהליך סגירה - מציירים קשת עליונה ותחתונה
+        arc(0, 0, 95, currentEyeHeight, 0, PI, OPEN);
+        arc(0, 0, 95, currentEyeHeight, PI, TWO_PI, OPEN);
+        
+        // אישון שנעלם ככל שהעין נסגרת
+        fill(purpleColor);
+        noStroke();
+        let pupilSize = map(eyeVisualProgress, 0, 1, 25, 0);
+        ellipse(0, 0, pupilSize, pupilSize);
+    } else {
+        // עין עצומה לחלוטין - קו סגול ישר ורגוע עם ריסים קטנים למטה
+        stroke(purpleColor);
+        line(-47, 0, 47, 0);
+        // ריסים מינימליסטיים
+        line(-25, 0, -25, 8);
+        line(0, 0, 0, 10);
+        line(25, 0, 25, 8);
+    }
+    pop();
+
+    // --- ד. טקסט הדרכה מינימליסטי ---
+    textAlign(CENTER);
+    noStroke();
+    fill(purpleColor, 140);
+    textSize(13);
+    if (eyesClosedRealtime) {
+        text("KEEP THEM CLOSED. TIME IS FLOWING.", width / 2, height - 80);
+    } else {
+        fill(purpleColor); // טקסט בולט יותר כשהמוזיקה עצורה
+        text("OPENED. TIME IS FROZEN. CLOSE YOUR EYES.", width / 2, height - 80);
+    }
+}
+
+// גרף דציבלים סגול טהור
+function drawLinearMonitor(baselineY) {
+    let level = amplitude.getLevel();
+    // אם המוזיקה לא מנגנת, הגרף נשאר שטוח על 0
+    let targetY = song.isPlaying() ? map(level, 0, 0.3, 0, 95, true) : 0;
+    
+    volHistory.push(targetY);
+    if (volHistory.length > width / 4) volHistory.shift();
+
+    stroke(purpleColor);
+    strokeWeight(4);
+    noFill();
+    push();
+    translate(0, baselineY);
+    beginShape();
+    for (let i = 0; i < volHistory.length; i++) {
+        let x = map(i, 0, volHistory.length - 1, 0, width);
+        let y = -volHistory[i];
+        vertex(x, y);
+    }
+    endShape();
+    pop();
+}
+
+// === 4. מנוע הבינה המלאכותית: MediaPipe Face Mesh ===
+function initMediaPipe() {
+    const videoElement = document.getElementById('webcam');
+
+    faceMesh = new FaceMesh({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`
+    });
+
+    faceMesh.setOptions({
+        maxNumFaces: 1,
+        refineLandmarks: true, // קריטי לזיוי מדויק של קשת העין והאישון
+        minDetectionConfidence: 0.5,
+        minTrackingConfidence: 0.5
+    });
+
+    // פונקציית הלוגיקה שרצה בכל פריים שהמצלמה מנתחת
+    faceMesh.onResults(onFaceResults);
+
+    camera = new Camera(videoElement, {
+        onFrame: async () => {
+            await faceMesh.send({ image: videoElement });
+        },
+        width: 640,
+        height: 480
+    });
+}
+
+function onFaceResults(results) {
+    if (!results.multiFaceLandmarks || results.multiFaceLandmarks.length === 0) {
+        // אם לא מזהים פנים בכלל (למשל הטלפון מונח על השולחן), נחשב את זה כעיניים פתוחות כדי לעצור
+        eyesClosedRealtime = false;
+        return;
+    }
+
+    const landmarks = results.multiFaceLandmarks[0];
+
+    // נקודות הציון הרשמיות של מפת הפנים של MediaPipe עבור עין ימין ועין שמאל (עפעף עליון ותחתון)
+    // עין שמאל
+    let pLeftTop = landmarks[159];
+    let pLeftBottom = landmarks[145];
+    // עין ימין
+    let pRightTop = landmarks[386];
+    let pRightBottom = landmarks[374];
+
+    // חישוב המרחק הפיזי בין העפעף העליון לתחתון
+    let leftDist = dist(pLeftTop.x, pLeftTop.y, pLeftBottom.x, pLeftBottom.y);
+    let rightDist = dist(pRightTop.x, pRightTop.y, pRightBottom.x, pRightBottom.y);
+
+    // אם המרחק קטן מ-0.0155 (ערך שנבדק ומדויק לעצימת עיניים), המשתמש עוצם עיניים
+    if (leftDist < 0.0155 && rightDist < 0.0155) {
+        eyesClosedRealtime = true;
+    } else {
+        eyesClosedRealtime = false;
+    }
+}
+
+// === 5. תחילת החוויה בלחיצה ===
+function mousePressed() {
+    if (appState === "START") {
+        userStartAudio();
+        camera.start(); // הפעלת המצלמה הקדמית של הטלפון
+        appState = "PLAYING";
+    }
+    return false;
+}
+
+function windowResized() {
+    resizeCanvas(windowWidth, windowHeight);
+}
+</script>
+
+</body>
+</html>
